@@ -3,6 +3,10 @@
 # Lê a exportação do Microsoft Planner (.xlsx) e gera visão por pessoa,
 # com subtarefas (checklist) explodidas em linhas.
 #
+# Aceita a exportação em inglês (Tasks/Users, "Completed"...) e em
+# português (Tarefas/Usuários, "Concluída"...) automaticamente — não é
+# preciso saber em que idioma o Planner estava configurado.
+#
 # Execute com:  shiny::runApp()
 # =============================================================================
 
@@ -27,7 +31,7 @@ PALETA <- c(
 STATUS_PT <- c(
   "Completed"   = "Concluída",
   "In progress" = "Em andamento",
-  "Not started" = "Não iniciada"
+  "Not started" = "Não iniciado"
 )
 
 PRIOR_PT <- c(
@@ -36,6 +40,59 @@ PRIOR_PT <- c(
   "Medium"    = "Média",
   "Low"       = "Baixa"
 )
+
+# Mapa de colunas: cabeçalho em português -> nome canônico (inglês) usado
+# internamente pelo resto do app. Colunas que já chegam em inglês (arquivo
+# exportado com o Planner em inglês) não têm correspondência aqui e
+# simplesmente passam direto — por isso os dois idiomas funcionam com o
+# mesmo código, sem duplicar lógica.
+MAPA_COLUNAS_TAREFAS <- c(
+  "Identificação da tarefa"                    = "Task ID",
+  "Nome da tarefa"                              = "Task Name",
+  "Categoria"                                   = "Bucket",
+  "Meta"                                        = "Goal",
+  "Atribuído a"                                 = "Assigned To",
+  "Criado por"                                  = "Created By",
+  "Criado em"                                   = "Created Date",
+  "Data de conclusão"                           = "Due date",
+  "Data de início"                              = "Start date",
+  "É Recorrente"                                = "Is Recurring",
+  "Atrasados"                                   = "Late",
+  "Concluído em"                                = "Completed Date",
+  "Concluída por"                               = "Completed By",
+  "Itens concluídos da lista de verificação"    = "Completed Checklist Items",
+  "Itens da lista de verificação"               = "Checklist Items",
+  "Rótulos"                                     = "Labels",
+  "Notas"                                       = "Notes",
+  "Prioridade"                                  = "Priority"
+  # Status não entra aqui: é a mesma palavra nos dois idiomas. Prioridade
+  # precisa do mapa (o cabeçalho muda), mas os VALORES em português já
+  # chegam prontos para exibição — ver preparar_tarefas: o recode() com
+  # .default preserva o que não reconhecer, então "Urgente"/"Concluída"
+  # passam direto sem precisar de tradução adicional.
+)
+
+MAPA_COLUNAS_USUARIOS <- c(
+  "ID do Usuário"    = "User ID",
+  "Nome do usuário"  = "User Name"
+)
+
+MAPA_COLUNAS_BUCKETS <- c(
+  "ID de Bucket"   = "Bucket ID",
+  "Nome do Bucket" = "Bucket Name"
+)
+
+#' Renomeia as colunas de um data frame conforme um mapa de/para
+#'
+#' Só renomeia o que encontrar no mapa — colunas que já estiverem no nome
+#' canônico (arquivo em inglês) ficam como estão. É isso que faz o mesmo
+#' código ler os dois idiomas sem `if` espalhado pelo resto do app.
+padronizar_colunas <- function(df, mapa) {
+  atuais <- names(df)
+  idx <- match(atuais, names(mapa))
+  names(df) <- ifelse(!is.na(idx), unname(mapa[idx]), atuais)
+  df
+}
 
 tema <- bs_theme(
   version = 5,
@@ -47,22 +104,33 @@ tema <- bs_theme(
 
 # ------------------------------------------------------------------ funções
 
-#' Lê as três abas relevantes da exportação do Planner
+#' Lê as três abas relevantes da exportação do Planner, em inglês ou português
 ler_planner <- function(caminho) {
   abas <- excel_sheets(caminho)
-  stopifnot("A planilha não parece uma exportação do Planner (falta a aba 'Tasks')." =
-              "Tasks" %in% abas)
 
-  tarefas <- read_excel(caminho, sheet = "Tasks", col_types = "text")
+  aba_tarefas   <- if ("Tarefas" %in% abas) "Tarefas" else "Tasks"
+  aba_usuarios  <- if ("Usuários" %in% abas) "Usuários" else "Users"
+  # A aba de buckets mantém o nome "Buckets" nos dois idiomas — só o
+  # cabeçalho das colunas dentro dela muda.
 
-  usuarios <- if ("Users" %in% abas) {
-    read_excel(caminho, sheet = "Users", col_types = "text")
+  stopifnot(
+    "A planilha não parece uma exportação do Planner (falta a aba de tarefas)." =
+      aba_tarefas %in% abas
+  )
+
+  tarefas <- read_excel(caminho, sheet = aba_tarefas, col_types = "text") |>
+    padronizar_colunas(MAPA_COLUNAS_TAREFAS)
+
+  usuarios <- if (aba_usuarios %in% abas) {
+    read_excel(caminho, sheet = aba_usuarios, col_types = "text") |>
+      padronizar_colunas(MAPA_COLUNAS_USUARIOS)
   } else {
     tibble(`User ID` = character(), `User Name` = character())
   }
 
   baldes <- if ("Buckets" %in% abas) {
-    read_excel(caminho, sheet = "Buckets", col_types = "text")
+    read_excel(caminho, sheet = "Buckets", col_types = "text") |>
+      padronizar_colunas(MAPA_COLUNAS_BUCKETS)
   } else {
     tibble(`Bucket ID` = character(), `Bucket Name` = character())
   }
@@ -92,9 +160,9 @@ construir_dicionario <- function(usuarios) {
   for (nome in completos) {
     partes <- str_split(nome, "\\s+")[[1]]
     variantes <- unique(c(
-      nome,                                        #
-      partes[1],                                   # 
-      if (length(partes) > 1)                      # 
+      nome,                                        # Breno Ferreira de Melo
+      partes[1],                                   # Breno
+      if (length(partes) > 1)                      # Breno Melo
         paste(partes[1], partes[length(partes)])
     ))
     for (v in variantes) chaves[[normalizar(v)]] <- nome
@@ -195,7 +263,7 @@ extrair_item <- function(item, dicionario) {
   list(acao = item, pessoas = "— sem responsável —")
 }
 
-#' ETarefas por pessoa responsável — uma linha por pessoa por tarefa
+#' Explode tarefas por pessoa responsável — uma linha por pessoa por tarefa
 #'
 #' Espelha a lógica de explodir_checklist, mas no nível da tarefa: quando
 #' uma tarefa tem mais de um responsável, ela aparece uma vez para cada um.
